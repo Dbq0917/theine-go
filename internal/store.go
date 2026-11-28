@@ -486,6 +486,12 @@ type dequeKV[K comparable, V any] struct {
 	v V
 }
 
+type rangeEntry[K comparable, V any] struct {
+	key   K
+	value V
+	entry *Entry[K, V]
+}
+
 func (s *Store[K, V]) Delete(key K) {
 	h, index := s.index(key)
 	shard := s.shards[index]
@@ -777,20 +783,42 @@ func (s *Store[K, V]) maintenance() {
 }
 
 func (s *Store[K, V]) Range(f func(key K, value V) bool) {
-	now := s.timerwheel.clock.NowNano()
 	for _, shard := range s.shards {
+		now := s.timerwheel.clock.NowNano()
 		tk := shard.mu.RLock()
+		entries := make([]rangeEntry[K, V], 0, len(shard.hashmap))
 		for _, entry := range shard.hashmap {
 			expire := entry.expire.Load()
 			if expire != 0 && expire <= now {
 				continue
 			}
-			if !f(entry.key, entry.value) {
+			entries = append(entries, rangeEntry[K, V]{
+				key:   entry.key,
+				value: entry.value,
+				entry: entry,
+			})
+		}
+		shard.mu.RUnlock(tk)
+
+		for _, entry := range entries {
+			tk := shard.mu.RLock()
+			current, ok := shard.get(entry.key)
+			expire := int64(0)
+			if ok {
+				expire = current.expire.Load()
+			}
+			now := s.timerwheel.clock.NowNano()
+			alive := ok && current == entry.entry && (expire == 0 || expire > now)
+			if !alive {
 				shard.mu.RUnlock(tk)
+				continue
+			}
+			shard.mu.RUnlock(tk)
+
+			if !f(entry.key, entry.value) {
 				return
 			}
 		}
-		shard.mu.RUnlock(tk)
 	}
 }
 

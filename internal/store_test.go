@@ -293,3 +293,57 @@ func TestStore_CloseRaceLoadingCache(t *testing.T) {
 	require.Equal(t, ErrCacheClosed, err)
 	require.NotNil(t, store.ctx.Err())
 }
+
+func TestStore_RangeCallbackDelete(t *testing.T) {
+	store := NewStore[int, int](&StoreOptions[int, int]{MaxSize: 1000})
+	defer store.Close()
+
+	keys := make([]int, 0, 10)
+	for i := 0; len(keys) < cap(keys); i++ {
+		if _, index := store.index(i); index == 0 {
+			keys = append(keys, i)
+			store.Set(i, i, 1, 0)
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		store.Range(func(key, value int) bool {
+			store.Delete(key)
+			return true
+		})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Range blocked when callback deleted an entry")
+	}
+}
+
+func TestStore_RangeSkipsEntriesDeletedDuringIteration(t *testing.T) {
+	store := NewStore[int, int](&StoreOptions[int, int]{MaxSize: 1000})
+	defer store.Close()
+
+	keys := make([]int, 0, 10)
+	for i := 0; len(keys) < cap(keys); i++ {
+		if _, index := store.index(i); index == 0 {
+			keys = append(keys, i)
+			store.Set(i, i, 1, 0)
+		}
+	}
+
+	calls := 0
+	store.Range(func(key, value int) bool {
+		calls++
+		for _, other := range keys {
+			if other != key {
+				store.Delete(other)
+			}
+		}
+		return true
+	})
+
+	require.Equal(t, 1, calls)
+}
